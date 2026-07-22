@@ -74,6 +74,24 @@ if [[ -d "$EMBODICHAIN_ROOT" ]]; then
 fi
 cd "$REPO_ROOT" # move to RoboSynChallenge root
 
+# Launch JAX in a separate, CUDA-masked process. The evaluator stays unmasked
+# for DexSim, while the server sees one logical GPU and returns action chunks
+# over localhost websocket IPC.
+POLICY_SERVER_PORT=$((18000 + GPU_ID))
+POLICY_SERVER_LOG="${ROBOSYN_LOG_ROOT:-/tmp}/pi05_policy_server_${POLICY_SERVER_PORT}_$(date +%Y%m%d_%H%M%S).log"
+env -u ROBOSYN_POLICY_GPU CUDA_VISIBLE_DEVICES="$GPU_ID" \
+    "$PYTHON_BIN" "$SCRIPT_DIR/scripts/serve_policy.py" \
+    --port "$POLICY_SERVER_PORT" \
+    policy:checkpoint --policy.config "$TRAIN_CONFIG" --policy.dir "$CHECKPOINT_PATH" \
+    > "$POLICY_SERVER_LOG" 2>&1 &
+POLICY_SERVER_PID=$!
+cleanup_policy_server() {
+    kill "$POLICY_SERVER_PID" 2>/dev/null || true
+    wait "$POLICY_SERVER_PID" 2>/dev/null || true
+}
+trap cleanup_policy_server EXIT INT TERM
+printf 'PI0.5 policy server PID=%s PORT=%s LOG=%s\n' "$POLICY_SERVER_PID" "$POLICY_SERVER_PORT" "$POLICY_SERVER_LOG"
+
 PYTHONWARNINGS=ignore::UserWarning \
 "$PYTHON_BIN" scripts/eval_policy.py \
     --config policy/$POLICY_NAME/deploy_policy.yml \
@@ -84,4 +102,5 @@ PYTHONWARNINGS=ignore::UserWarning \
     --train_config_name "$TRAIN_CONFIG" \
     --checkpoint_path "$CHECKPOINT_PATH" \
     --gpu_id "$GPU_ID" \
+    --policy_server_port "$POLICY_SERVER_PORT" \
     "${EXTRA_ARGS[@]}"

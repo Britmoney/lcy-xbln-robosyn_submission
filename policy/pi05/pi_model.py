@@ -144,6 +144,7 @@ class PI0:
         checkpoint_path: str,
         checkpoint_asset_id: str | None = None,
         pytorch_device: str = "cuda",
+        policy_server_port: int | None = None,
     ) -> None:
         self.train_config_name = train_config_name
         self.model_name = model_name
@@ -153,26 +154,34 @@ class PI0:
         checkpoint_dir, asset_id = resolve_checkpoint_assets(checkpoint_path, checkpoint_asset_id)
         self.checkpoint_asset_id = asset_id
 
-        # Keep this module importable for checkpoint-layout validation without
-        # importing the JAX/OpenPI model stack.
-        from openpi.policies import policy_config as _policy_config
-        from openpi.training import config as _config
+        if policy_server_port is not None:
+            # The evaluator process has DexSim's unmasked physical CUDA/Vulkan
+            # context. Keep JAX isolated in a separately masked policy server.
+            from openpi_client.websocket_client_policy import WebsocketClientPolicy
 
-        config = _config.get_config(self.train_config_name)
-        config = dataclasses.replace(
-            config,
-            data=dataclasses.replace(
-                config.data,
-                assets=dataclasses.replace(config.data.assets, asset_id=asset_id),
-            ),
-        )
-        self.policy = _policy_config.create_trained_policy(
-            config,
-            checkpoint_dir,
-            pytorch_device=pytorch_device,
-            sharding=resolve_policy_gpu_sharding(),
-        )
-        print(f"Loaded PI0.5 checkpoint: {checkpoint_dir} (norm-stat asset: {asset_id})")
+            self.policy = WebsocketClientPolicy(host="127.0.0.1", port=policy_server_port)
+            print(f"Connected to PI0.5 policy server on port {policy_server_port}")
+        else:
+            # Keep this module importable for checkpoint-layout validation without
+            # importing the JAX/OpenPI model stack.
+            from openpi.policies import policy_config as _policy_config
+            from openpi.training import config as _config
+
+            config = _config.get_config(self.train_config_name)
+            config = dataclasses.replace(
+                config,
+                data=dataclasses.replace(
+                    config.data,
+                    assets=dataclasses.replace(config.data.assets, asset_id=asset_id),
+                ),
+            )
+            self.policy = _policy_config.create_trained_policy(
+                config,
+                checkpoint_dir,
+                pytorch_device=pytorch_device,
+                sharding=resolve_policy_gpu_sharding(),
+            )
+            print(f"Loaded PI0.5 checkpoint: {checkpoint_dir} (norm-stat asset: {asset_id})")
 
         self.img_size = (224, 224)
         self.observation_window: dict | None = None

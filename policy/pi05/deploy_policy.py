@@ -67,6 +67,7 @@ def get_model(usr_args: dict[str, Any]) -> PI0:
     pytorch_device = str(usr_args.get("pytorch_device", "cuda"))
     checkpoint_path = usr_args.get("checkpoint_path")
     checkpoint_asset_id = usr_args.get("checkpoint_asset_id")
+    policy_server_port = usr_args.get("policy_server_port")
 
     if not train_config_name or not model_name:
         raise ValueError("train_config_name and model_name are required")
@@ -83,6 +84,7 @@ def get_model(usr_args: dict[str, Any]) -> PI0:
         checkpoint_path=str(checkpoint_path),
         checkpoint_asset_id=str(checkpoint_asset_id) if checkpoint_asset_id is not None else None,
         pytorch_device=pytorch_device,
+        policy_server_port=int(policy_server_port) if policy_server_port is not None else None,
     )
 
 
