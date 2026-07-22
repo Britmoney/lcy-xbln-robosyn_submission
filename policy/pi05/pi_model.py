@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +53,33 @@ def make_embodichain_inference_payload(
         "observation/state": state_array,
         "prompt": prompt,
     }
+
+
+def resolve_policy_gpu_sharding() -> object | None:
+    """Select the one physical JAX GPU designated by the evaluation launcher.
+
+    ``restore_params`` otherwise creates a replicated mesh over ``jax.devices()``,
+    which places a full checkpoint copy on every visible GPU. DexSim needs all
+    devices visible so it can use the same physical ordinal for CUDA and Vulkan;
+    this explicit sharding pin avoids a conflicting CUDA-visible-device mask.
+    """
+    raw_gpu_id = os.environ.get("ROBOSYN_POLICY_GPU")
+    if raw_gpu_id is None:
+        return None
+    try:
+        gpu_id = int(raw_gpu_id)
+    except ValueError as error:
+        raise ValueError(f"ROBOSYN_POLICY_GPU must be an integer physical GPU ID, got {raw_gpu_id!r}") from error
+
+    import jax
+
+    matching_devices = [device for device in jax.devices("gpu") if device.id == gpu_id]
+    if len(matching_devices) != 1:
+        available_ids = [device.id for device in jax.devices("gpu")]
+        raise ValueError(
+            f"ROBOSYN_POLICY_GPU={gpu_id} is not a unique visible JAX GPU; available physical IDs: {available_ids}"
+        )
+    return jax.sharding.SingleDeviceSharding(matching_devices[0])
 
 
 def resolve_checkpoint_assets(
@@ -142,6 +170,7 @@ class PI0:
             config,
             checkpoint_dir,
             pytorch_device=pytorch_device,
+            sharding=resolve_policy_gpu_sharding(),
         )
         print(f"Loaded PI0.5 checkpoint: {checkpoint_dir} (norm-stat asset: {asset_id})")
 

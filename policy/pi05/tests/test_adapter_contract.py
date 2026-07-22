@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -13,6 +14,7 @@ from pi_model import (
     EMBODICHAIN_INFERENCE_KEYS,
     make_embodichain_inference_payload,
     resolve_checkpoint_assets,
+    resolve_policy_gpu_sharding,
 )
 
 
@@ -29,6 +31,19 @@ def _expect_error(exception_type: type[Exception], message: str, callback) -> No
         assert message in str(error), str(error)
     else:
         raise AssertionError(f"Expected {exception_type.__name__}")
+
+
+def _check_policy_gpu_env_contract() -> None:
+    previous = os.environ.pop("ROBOSYN_POLICY_GPU", None)
+    try:
+        assert resolve_policy_gpu_sharding() is None
+        os.environ["ROBOSYN_POLICY_GPU"] = "not-a-gpu"
+        _expect_error(ValueError, "must be an integer physical GPU ID", resolve_policy_gpu_sharding)
+    finally:
+        if previous is None:
+            os.environ.pop("ROBOSYN_POLICY_GPU", None)
+        else:
+            os.environ["ROBOSYN_POLICY_GPU"] = previous
 
 
 def _check_native_inference_payload() -> None:
@@ -70,6 +85,7 @@ def _check_native_inference_payload() -> None:
 
 
 def main() -> None:
+    _check_policy_gpu_env_contract()
     _check_native_inference_payload()
     _expect_error(ValueError, "checkpoint_path", lambda: resolve_checkpoint_assets(None))
 

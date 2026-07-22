@@ -38,6 +38,9 @@ unset CUDA_VISIBLE_DEVICES
 export XLA_PYTHON_CLIENT_MEM_FRACTION=0.4
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
+# PI0.5 uses this physical ID to restore JAX parameters onto one GPU instead
+# of the restore_params default replicated mesh over every visible device.
+export ROBOSYN_POLICY_GPU="$GPU_ID"
 : "${ROBOSYN_DEXSIM_HOME:?source /home/lcy/robosyn/storage.env before running eval.sh}"
 export HOME="$ROBOSYN_DEXSIM_HOME"
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json
