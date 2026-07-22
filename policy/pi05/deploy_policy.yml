@@ -22,4 +22,8 @@ eval_video_obs_key: cam_high
 # ------------------------------------------------------------------
 train_config_name: null
 checkpoint_id: 30000
+# REQUIRED: NAS-backed checkpoint directory containing assets/<asset_id>/norm_stats.json.
+checkpoint_path: null
+# Optional: select an asset directory when the checkpoint contains more than one.
+checkpoint_asset_id: null
 pi0_step: 10 # It only represents the number of execution steps. not the horizon of reasoning, it's the horizon of execution.

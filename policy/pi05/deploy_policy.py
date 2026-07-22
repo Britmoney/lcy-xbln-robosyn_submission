@@ -1,128 +1,119 @@
-# ----------------------------------------------------------------------------
-# π₀ Policy Adapter for RoboSynChallenge
-#
-# 遵循 RoboTwin 统一评估接口:
-#   - get_model(usr_args) -> model
-#   - eval(env, model, obs) -> obs, info
-#   - reset_model(model) -> None
-# ----------------------------------------------------------------------------
+"""PI0.5 adapter for the RoboSynChallenge unified evaluator."""
+
+from __future__ import annotations
 
 import os
 import sys
+from typing import Any
+
 import numpy as np
 import torch
 
 current_file_path = os.path.abspath(__file__)
 parent_directory = os.path.dirname(current_file_path)
-sys.path.insert(0, parent_directory)
+if parent_directory not in sys.path:
+    sys.path.insert(0, parent_directory)
 
 from pi_model import PI0
 
-def _format_env_action(action, env):
-    """Convert pi0 output into the torch action format EmbodiChain accepts."""
+
+def _to_numpy(value: Any) -> np.ndarray:
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu().numpy()
+    return np.asarray(value)
+
+
+def _as_done(value: Any) -> bool:
+    if isinstance(value, torch.Tensor):
+        return bool(value.any().item())
+    if isinstance(value, np.ndarray):
+        return bool(value.any())
+    return bool(value)
+
+
+def _format_env_action(action: np.ndarray, env: Any) -> torch.Tensor:
+    """Validate and convert one policy action to the environment tensor."""
     action_array = np.asarray(action, dtype=np.float32).reshape(-1)
     env_action_dim = int(np.prod(env.unwrapped.single_action_space.shape))
-    if action_array.shape[0] < env_action_dim:
+    if action_array.shape[0] != env_action_dim:
         raise ValueError(
-            f"Policy action has dim {action_array.shape[0]}, but env expects {env_action_dim}."
+            f"Policy action has dim {action_array.shape[0]}, but env expects exactly {env_action_dim}. "
+            "Refusing to silently truncate an embodiment/schema mismatch."
         )
-    action_array = action_array[:env_action_dim]
 
     action_tensor = torch.as_tensor(
-        action_array, dtype=torch.float32, device=env.unwrapped.device
+        action_array,
+        dtype=torch.float32,
+        device=env.unwrapped.device,
     )
     return action_tensor.unsqueeze(0)
 
-def encode_obs(obs):
-    """Convert gym Gymnasium Dict observation to π₀ input format.
 
-    EmbodiChain observation keys:
-        "sensor/cam_high/color"        -> base camera
-        "sensor/cam_left_wrist/color"  -> left wrist
-        "sensor/cam_right_wrist/color" -> right wrist
-        "robot/qpos"                   -> joint state
-
-    Returns:
-        img_arr:  list of [img_front, img_right, img_left] as (H, W, C) numpy arrays
-        state:    joint state vector
-    """
-    img_front_raw = obs["sensor"]["cam_high"]["color"]
-    img_left_raw = obs["sensor"]["cam_left_wrist"]["color"]
-    img_right_raw = obs["sensor"]["cam_right_wrist"]["color"]
-
-    img_front = img_front_raw[0, ..., :3]
-    img_left = img_left_raw[0, ..., :3]
-    img_right = img_right_raw[0, ..., :3]
-
-    # Joint state — (num_envs, num_joints) -> squeeze env dim
-    state = obs["robot"]["qpos"][0]
-    img_arr = [img_front, img_right, img_left]
-
-    return img_arr, state
+def encode_obs(obs: dict[str, Any]) -> tuple[list[np.ndarray], np.ndarray]:
+    """Convert an EmbodiChain observation to the three-view PI0.5 input."""
+    img_front = _to_numpy(obs["sensor"]["cam_high"]["color"])[0, ..., :3]
+    img_left = _to_numpy(obs["sensor"]["cam_left_wrist"]["color"])[0, ..., :3]
+    img_right = _to_numpy(obs["sensor"]["cam_right_wrist"]["color"])[0, ..., :3]
+    state = _to_numpy(obs["robot"]["qpos"])[0]
+    return [img_front, img_right, img_left], state
 
 
-def get_model(usr_args):
-    """Create and return a π₀ policy model instance.
-
-    usr_args 中需要的字段:
-        train_config_name  — openpi training config name
-        model_name         — model name (e.g. "pi0_base")
-        checkpoint_id      — checkpoint step number
-        pi0_step           — number of action steps to execute per inference (default 50)
-    """
+def get_model(usr_args: dict[str, Any]) -> PI0:
+    """Create a PI0.5 wrapper from the deploy configuration."""
     train_config_name = usr_args.get("train_config_name")
     model_name = usr_args.get("model_name")
     checkpoint_id = int(usr_args.get("checkpoint_id", 30000))
-    pi0_step = int(usr_args.get("pi0_step", 50))
-    pytorch_device = usr_args.get("pytorch_device", "cuda")
+    pi0_step = int(usr_args.get("pi0_step", 10))
+    pytorch_device = str(usr_args.get("pytorch_device", "cuda"))
+    checkpoint_path = usr_args.get("checkpoint_path")
+    checkpoint_asset_id = usr_args.get("checkpoint_asset_id")
 
-    if train_config_name is None or model_name is None:
-        raise ValueError(
-            "train_config_name and model_name must be provided in usr_args"
-        )
+    if not train_config_name or not model_name:
+        raise ValueError("train_config_name and model_name are required")
+    if checkpoint_path is None or not str(checkpoint_path).strip():
+        raise ValueError("checkpoint_path is required in usr_args and cannot be empty")
+    if pi0_step <= 0:
+        raise ValueError(f"pi0_step must be positive, got {pi0_step}")
 
-    model = PI0(
-        train_config_name=train_config_name,
-        model_name=model_name,
+    return PI0(
+        train_config_name=str(train_config_name),
+        model_name=str(model_name),
         checkpoint_id=checkpoint_id,
         pi0_step=pi0_step,
+        checkpoint_path=str(checkpoint_path),
+        checkpoint_asset_id=str(checkpoint_asset_id) if checkpoint_asset_id is not None else None,
         pytorch_device=pytorch_device,
     )
-    return model
-def eval(env, model, obs):
-    """Run one inference cycle and execute actions in the environment.
 
-    This function:
-    1. Sets the language instruction (on first call when observation_window is None)
-    2. Encodes observation and updates the model's observation window
-    3. Calls model.get_action() to get multi-step actions
-    4. Steps through each action in the environment
-    """
-    # Set language instruction if first call
+
+def eval(env: Any, model: PI0, obs: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """Infer one action chunk and execute at most ``model.pi0_step`` actions."""
     if model.observation_window is None:
-        instruction = getattr(env, "_current_instruction", None)
-        model.set_language(instruction)
+        model.set_language(getattr(env, "_current_instruction", None))
 
-    # Encode and update observation window
     img_arr, state = encode_obs(obs)
     model.update_observation_window(img_arr, state)
 
-    # Get multi-step actions from π0.5
-    actions = model.get_action()[: model.pi0_step]
+    actions = model.get_action()
+    execute_count = min(model.pi0_step, actions.shape[0])
+    if execute_count <= 0:
+        raise ValueError("PI0.5 returned an empty action chunk")
 
-    # Execute actions one by one in the environment
     final_obs = obs
-    for action in actions:
+    info: dict[str, Any] = {}
+    timed_out = False
+    for action in actions[:execute_count]:
         action_tensor = _format_env_action(action, env)
-        final_obs, reward, terminated, truncated, info = env.step(action_tensor)
-        # The `gym_config` setting configures the `actionmanager` to support delta action input;
-        # the default action must be absolute `qpos`.
+        final_obs, _reward, terminated, truncated, info = env.step(action_tensor)
+        timed_out = _as_done(truncated)
+        if _as_done(terminated) or timed_out:
+            break
 
-        # Update observation window after each step
         img_arr, state = encode_obs(final_obs)
         model.update_observation_window(img_arr, state)
 
-    return final_obs, info
-def reset_model(model):
-    """Reset π₀ internal state (observation window and instruction)."""
+    return final_obs, info, timed_out
+
+
+def reset_model(model: PI0) -> None:
     model.reset_obsrvationwindows()

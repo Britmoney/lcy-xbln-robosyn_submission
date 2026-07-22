@@ -1,7 +1,7 @@
 #!/bin/bash
 # ----------------------------------------------------------------------------
-# bash eval.sh <task_name> <setting> <train_config> <model_name> [gpu_id] [extra_opts...]
-# bash eval.sh click_bell random pi0_base_robosynchallenge_full pi0 0 --max_episodes 50
+# bash eval.sh <task_name> <setting> <train_config> <model_name> <checkpoint_path> [gpu_id] [extra_opts...]
+# bash eval.sh click_bell random pi05_base_robosynchallenge_full pi05 /nas/checkpoints/pi05/20000 0 --max_episodes 50
 # ----------------------------------------------------------------------------
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,9 +21,10 @@ TASK_NAME="${1}"
 SETTING="${2}"
 TRAIN_CONFIG="${3}"
 MODEL_NAME="${4}"
-GPU_ID="${5}"
+CHECKPOINT_PATH="${5}"
+GPU_ID="${6:-0}"
 
-shift 5 2>/dev/null || true
+shift 6 2>/dev/null || true
 EXTRA_ARGS=("$@")
 
 export CUDA_VISIBLE_DEVICES="$GPU_ID"
@@ -34,9 +35,18 @@ echo "========================================="
 echo "  π0.5 Policy Evaluation"
 echo "  Task:       $TASK_NAME ($SETTING)"
 echo "  Config:     $TRAIN_CONFIG / $MODEL_NAME"
+echo "  Checkpoint: $CHECKPOINT_PATH"
 echo "  GPU:        $GPU_ID"
 echo "========================================="
 
+if [[ -z "$CHECKPOINT_PATH" ]]; then
+    echo "Error: checkpoint_path argument is required" >&2
+    exit 1
+fi
+if [[ ! -d "$CHECKPOINT_PATH" ]]; then
+    echo "Error: checkpoint_path is not an existing directory: $CHECKPOINT_PATH" >&2
+    exit 1
+fi
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
     echo "Error: cannot find Python command: $PYTHON_BIN" >&2
     exit 1
@@ -57,4 +67,5 @@ PYTHONWARNINGS=ignore::UserWarning \
     --setting "$SETTING" \
     --model_name "$MODEL_NAME" \
     --train_config_name "$TRAIN_CONFIG" \
+    --checkpoint_path "$CHECKPOINT_PATH" \
     "${EXTRA_ARGS[@]}"

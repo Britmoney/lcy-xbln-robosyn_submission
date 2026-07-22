@@ -1,0 +1,55 @@
+"""Standalone contract checks for PI0.5 checkpoint asset resolution."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pi_model import resolve_checkpoint_assets
+
+
+def _make_asset(checkpoint_dir: Path, asset_id: str) -> None:
+    asset_dir = checkpoint_dir / "assets" / asset_id
+    asset_dir.mkdir(parents=True)
+    (asset_dir / "norm_stats.json").write_text("{}")
+
+
+def _expect_error(exception_type: type[Exception], message: str, callback) -> None:
+    try:
+        callback()
+    except exception_type as error:
+        assert message in str(error), str(error)
+    else:
+        raise AssertionError(f"Expected {exception_type.__name__}")
+
+
+def main() -> None:
+    _expect_error(ValueError, "checkpoint_path", lambda: resolve_checkpoint_assets(None))
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        checkpoint_dir = Path(temp_dir) / "one"
+        _make_asset(checkpoint_dir, "only_asset")
+        assert resolve_checkpoint_assets(checkpoint_dir) == (checkpoint_dir.resolve(), "only_asset")
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        checkpoint_dir = Path(temp_dir) / "empty"
+        (checkpoint_dir / "assets").mkdir(parents=True)
+        _expect_error(ValueError, "available directories: []", lambda: resolve_checkpoint_assets(checkpoint_dir))
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        checkpoint_dir = Path(temp_dir) / "ambiguous"
+        _make_asset(checkpoint_dir, "a")
+        _make_asset(checkpoint_dir, "b")
+        _expect_error(
+            ValueError,
+            "available directories: ['a', 'b']",
+            lambda: resolve_checkpoint_assets(checkpoint_dir),
+        )
+        assert resolve_checkpoint_assets(checkpoint_dir, "a") == (checkpoint_dir.resolve(), "a")
+
+
+if __name__ == "__main__":
+    main()
+    print("adapter checkpoint asset resolution: PASS")
