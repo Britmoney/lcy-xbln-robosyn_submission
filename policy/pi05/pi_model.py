@@ -8,6 +8,52 @@ from pathlib import Path
 import numpy as np
 
 
+# EmbodiChainInputs in src/openpi/policies/libero_policy.py indexes these keys
+# directly during policy inference; the training-only RepackTransform is skipped.
+EMBODICHAIN_INFERENCE_KEYS = frozenset(
+    {
+        "observation/image",
+        "observation/left_wrist_image",
+        "observation/right_wrist_image",
+        "observation/state",
+        "prompt",
+    }
+)
+
+
+def _as_uint8_hwc_image(image: np.ndarray) -> np.ndarray:
+    """Preserve raw camera pixels in the HWC uint8 format used at inference."""
+    image_array = np.asarray(image)
+    if image_array.ndim != 3 or image_array.shape[-1] != 3:
+        raise ValueError(f"PI0.5 images must be HWC RGB arrays, got shape {image_array.shape}")
+    if np.issubdtype(image_array.dtype, np.floating):
+        image_array = 255 * image_array
+    return image_array.astype(np.uint8, copy=False)
+
+
+def make_embodichain_inference_payload(
+    img_arr: list[np.ndarray], state: np.ndarray, prompt: str | None
+) -> dict[str, np.ndarray | str | None]:
+    """Build the raw input consumed by ``EmbodiChainInputs`` at inference.
+
+    Camera images stay at their environment resolution (480x640 in the validated
+    DexSim path); the model's ``ResizeImages(224, 224)`` transform resizes them.
+    """
+    if len(img_arr) != 3:
+        raise ValueError(f"PI0.5 requires exactly three camera images, got {len(img_arr)}")
+    img_front, img_right, img_left = img_arr
+    state_array = np.asarray(state, dtype=np.float32).reshape(-1)
+    if state_array.shape != (14,):
+        raise ValueError(f"PI0.5 requires a 14-D robot state, got shape {state_array.shape}")
+    return {
+        "observation/image": _as_uint8_hwc_image(img_front),
+        "observation/left_wrist_image": _as_uint8_hwc_image(img_left),
+        "observation/right_wrist_image": _as_uint8_hwc_image(img_right),
+        "observation/state": state_array,
+        "prompt": prompt,
+    }
+
+
 def resolve_checkpoint_assets(
     checkpoint_path: str | Path | None,
     checkpoint_asset_id: str | None = None,
@@ -110,16 +156,11 @@ class PI0:
         self.instruction = instruction
 
     def update_observation_window(self, img_arr: list[np.ndarray], state: np.ndarray) -> None:
-        img_front, img_right, img_left = img_arr
-        self.observation_window = {
-            "state": np.asarray(state),
-            "images": {
-                "cam_high": np.transpose(img_front, (2, 0, 1)),
-                "cam_left_wrist": np.transpose(img_left, (2, 0, 1)),
-                "cam_right_wrist": np.transpose(img_right, (2, 0, 1)),
-            },
-            "prompt": self.instruction,
-        }
+        self.observation_window = make_embodichain_inference_payload(
+            img_arr,
+            state,
+            self.instruction,
+        )
 
     def get_action(self) -> np.ndarray:
         if self.observation_window is None:
