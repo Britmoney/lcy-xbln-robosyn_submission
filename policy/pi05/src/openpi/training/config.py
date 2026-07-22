@@ -595,6 +595,8 @@ class TrainConfig:
     save_interval: int = 10000
     # If set, any existing checkpoints matching step % keep_period == 0 will not be deleted.
     keep_period: int | None = 5000
+    # Number of recent checkpoints to retain in addition to checkpoints protected by keep_period.
+    max_to_keep: int = 1
 
     # If true, will overwrite the checkpoint directory if it already exists.
     overwrite: bool = False
@@ -897,6 +899,7 @@ _CONFIGS = [
         num_train_steps=400,
         log_interval=25,
         save_interval=100,
+        max_to_keep=4,
         wandb_enabled=False,
         fsdp_devices=1,
     ),
