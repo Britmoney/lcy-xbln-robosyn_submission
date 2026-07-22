@@ -866,6 +866,41 @@ _CONFIGS = [
         fsdp_devices=1,
     ),
     TrainConfig(
+        # Single-GPU LoRA smoke configuration for the 14-D absolute-action RoboSyn
+        # click-bell simulation dataset. Production runs should raise num_train_steps
+        # to 20_000+ and choose FSDP devices only after this checkpoint/resume gate passes.
+        name="pi05_click_bell_sim_lora",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotEmbodiChainDataConfig(
+            repo_id="RoboSynChallenge/cobotmagic_Sim_click_bell",
+            # Keep the checkpoint asset flat so the evaluator's single-subdir
+            # resolver selects this dataset's normalization statistics.
+            assets=AssetsConfig(asset_id="click_bell_sim"),
+            base_config=DataConfig(prompt_from_task=True),
+            # Raw actions are absolute joint targets: delta-convert arm joints only.
+            extra_delta_transform=True,
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=8,
+        num_train_steps=400,
+        log_interval=25,
+        save_interval=100,
+        wandb_enabled=False,
+        fsdp_devices=1,
+    ),
+    TrainConfig(
         name="pi05_libero",
         model=pi0_config.Pi0Config(pi05=True, action_horizon=10, discrete_state_input=False),
         data=LeRobotLiberoDataConfig(
