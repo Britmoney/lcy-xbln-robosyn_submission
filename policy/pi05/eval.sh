@@ -1,7 +1,7 @@
 #!/bin/bash
 # ----------------------------------------------------------------------------
-# bash eval.sh <task_name> <setting> <train_config> <model_name> <checkpoint_path> [gpu_id] [extra_opts...]
-# bash eval.sh click_bell random pi05_base_robosynchallenge_full pi05 /nas/checkpoints/pi05/20000 0 --max_episodes 50
+# bash eval.sh <task_name> <setting> <train_config> <model_name> <checkpoint_path> <physical_gpu_id> [extra_opts...]
+# bash eval.sh click_bell random pi05_base_robosynchallenge_full pi05 /nas/checkpoints/pi05/20000 3 --max_episodes 50
 # ----------------------------------------------------------------------------
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,13 +22,25 @@ SETTING="${2}"
 TRAIN_CONFIG="${3}"
 MODEL_NAME="${4}"
 CHECKPOINT_PATH="${5}"
-GPU_ID="${6:-0}"
+if [[ $# -lt 6 || -z "${6}" ]]; then
+    echo "Error: a physical_gpu_id argument is required" >&2
+    exit 1
+fi
+GPU_ID="${6}"
 
-shift 6 2>/dev/null || true
+shift 6
 EXTRA_ARGS=("$@")
 
-export CUDA_VISIBLE_DEVICES="$GPU_ID"
+# DexSim consumes gpu_id as a physical CUDA and Vulkan ordinal. Masking CUDA
+# remaps its CUDA ordinal but not Vulkan's physical index, so leave devices
+# visible and forward the physical ID below.
+unset CUDA_VISIBLE_DEVICES
 export XLA_PYTHON_CLIENT_MEM_FRACTION=0.4
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+export CUDA_DEVICE_ORDER=PCI_BUS_ID
+: "${ROBOSYN_DEXSIM_HOME:?source /home/lcy/robosyn/storage.env before running eval.sh}"
+export HOME="$ROBOSYN_DEXSIM_HOME"
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json
 
 
 echo "========================================="
@@ -68,4 +80,5 @@ PYTHONWARNINGS=ignore::UserWarning \
     --model_name "$MODEL_NAME" \
     --train_config_name "$TRAIN_CONFIG" \
     --checkpoint_path "$CHECKPOINT_PATH" \
+    --gpu_id "$GPU_ID" \
     "${EXTRA_ARGS[@]}"
