@@ -41,11 +41,10 @@ def _format_env_action(action: np.ndarray, env: Any) -> torch.Tensor:
             "Refusing to silently truncate an embodiment/schema mismatch."
         )
 
-    action_tensor = torch.as_tensor(
-        action_array,
-        dtype=torch.float32,
-        device=env.unwrapped.device,
-    )
+    # EmbodiChain's runtime environment is CPU-owned; it transfers actions to
+    # native simulation internally. Do not materialize an incidental cuda:0
+    # tensor when a physical DexSim GPU is selected elsewhere.
+    action_tensor = torch.as_tensor(action_array, dtype=torch.float32, device="cpu")
     return action_tensor.unsqueeze(0)
 
 
@@ -90,6 +89,9 @@ def get_model(usr_args: dict[str, Any]) -> PI0:
 
 def eval(env: Any, model: PI0, obs: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], bool]:
     """Infer one action chunk and execute at most ``model.pi0_step`` actions."""
+    if not getattr(model, "_logged_env_action_device", False):
+        print(f"PI0.5 action tensors use CPU; env.unwrapped.device={env.unwrapped.device}")
+        model._logged_env_action_device = True
     if model.observation_window is None:
         model.set_language(getattr(env, "_current_instruction", None))
 
