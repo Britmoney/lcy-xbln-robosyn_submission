@@ -1,7 +1,7 @@
 """See _CONFIGS for the list of available configs."""
 
 import abc
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import dataclasses
 import difflib
 import logging
@@ -32,6 +32,17 @@ import openpi.transforms as _transforms
 ModelType: TypeAlias = _model.ModelType
 # Work around a tyro issue with using nnx.filterlib.Filter directly.
 Filter: TypeAlias = nnx.filterlib.Filter
+
+# The scoring-wave datasets use this nested LeRobot convention, while click_bell
+# retains the original flat convention handled by LeRobotEmbodiChainDataConfig's default.
+_NESTED_EMBODICHAIN_REPACK_MAPPING: Mapping[str, str] = {
+    "observation/image": "observation.images.cam_high",
+    "observation/left_wrist_image": "observation.images.cam_left_wrist",
+    "observation/right_wrist_image": "observation.images.cam_right_wrist",
+    "observation/state": "observation.state",
+    "actions": "action",
+    "prompt": "prompt",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -364,6 +375,9 @@ class LeRobotEmbodiChainDataConfig(DataConfigFactory):
 
     extra_delta_transform: bool = False
     action_sequence_keys: Sequence[str] = ("action",)
+    # Override only the source keys when a dataset uses a different LeRobot schema.
+    repack_mapping: Mapping[str, str] | None = None
+
     @override
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
         # The repack transform is *only* applied to the data coming from the dataset,
@@ -377,7 +391,8 @@ class LeRobotEmbodiChainDataConfig(DataConfigFactory):
         repack_transform = _transforms.Group(
             inputs=[
                 _transforms.RepackTransform(
-                    {
+                    self.repack_mapping
+                    or {
                         "observation/image": "cam_high.color",
                         "observation/left_wrist_image": "cam_left_wrist.color",
                         "observation/right_wrist_image": "cam_right_wrist.color",
@@ -883,6 +898,108 @@ _CONFIGS = [
             # Keep the checkpoint asset flat so the evaluator's single-subdir
             # resolver selects this dataset's normalization statistics.
             assets=AssetsConfig(asset_id="click_bell_sim"),
+            base_config=DataConfig(prompt_from_task=True),
+            # Raw actions are absolute joint targets: delta-convert arm joints only.
+            extra_delta_transform=True,
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=8,
+        num_train_steps=400,
+        log_interval=25,
+        save_interval=100,
+        max_to_keep=4,
+        wandb_enabled=False,
+        fsdp_devices=1,
+    ),
+    TrainConfig(
+        name="pi05_table_rearrangement_sim_lora",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotEmbodiChainDataConfig(
+            repo_id="RoboSynChallenge/cobotmagic_Sim_table_rearrangement",
+            # Keep the checkpoint asset flat so the evaluator's single-subdir
+            # resolver selects this dataset's normalization statistics.
+            assets=AssetsConfig(asset_id="table_rearrangement_sim"),
+            repack_mapping=_NESTED_EMBODICHAIN_REPACK_MAPPING,
+            base_config=DataConfig(prompt_from_task=True),
+            # Raw actions are absolute joint targets: delta-convert arm joints only.
+            extra_delta_transform=True,
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=8,
+        num_train_steps=400,
+        log_interval=25,
+        save_interval=100,
+        max_to_keep=4,
+        wandb_enabled=False,
+        fsdp_devices=1,
+    ),
+    TrainConfig(
+        name="pi05_drawer_open_place_sim_lora",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotEmbodiChainDataConfig(
+            repo_id="RoboSynChallenge/cobotmagic_Sim_drawer_open_place",
+            # Keep the checkpoint asset flat so the evaluator's single-subdir
+            # resolver selects this dataset's normalization statistics.
+            assets=AssetsConfig(asset_id="drawer_open_place_sim"),
+            repack_mapping=_NESTED_EMBODICHAIN_REPACK_MAPPING,
+            base_config=DataConfig(prompt_from_task=True),
+            # Raw actions are absolute joint targets: delta-convert arm joints only.
+            extra_delta_transform=True,
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=8,
+        num_train_steps=400,
+        log_interval=25,
+        save_interval=100,
+        max_to_keep=4,
+        wandb_enabled=False,
+        fsdp_devices=1,
+    ),
+    TrainConfig(
+        name="pi05_handle_basket_sim_lora",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotEmbodiChainDataConfig(
+            repo_id="RoboSynChallenge/cobotmagic_Sim_handle_basket",
+            # Keep the checkpoint asset flat so the evaluator's single-subdir
+            # resolver selects this dataset's normalization statistics.
+            assets=AssetsConfig(asset_id="handle_basket_sim"),
+            repack_mapping=_NESTED_EMBODICHAIN_REPACK_MAPPING,
             base_config=DataConfig(prompt_from_task=True),
             # Raw actions are absolute joint targets: delta-convert arm joints only.
             extra_delta_transform=True,
