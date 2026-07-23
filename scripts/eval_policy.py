@@ -246,6 +246,26 @@ class EpisodeVideoRecorder:
         self._frame_count = 0
 
 
+class StepCountingEnvProxy:
+    """Count actual action steps even when a terminal Gym info is reset to zero."""
+
+    def __init__(self, env):
+        self._env = env
+        self.episode_step_count = 0
+
+    def __getattr__(self, name):
+        return getattr(self._env, name)
+
+    def reset(self, *args, **kwargs):
+        self.episode_step_count = 0
+        return self._env.reset(*args, **kwargs)
+
+    def step(self, action):
+        result = self._env.step(action)
+        self.episode_step_count += 1
+        return result
+
+
 class RecordingEnvProxy:
     """Proxy env.step/reset so policy adapters do not need video-specific code."""
 
@@ -578,10 +598,13 @@ def main():
         print(f"Using instruction from gym_config: {instruction}")
     video_recorder = create_video_recorder(config)
     reset_sync_steps = int(config.get("eval_reset_sync_steps", 0))
+    # Count concrete env.step calls instead of trusting terminal info, which
+    # some Gym wrappers reset to zero after a truncation.
+    counting_env = StepCountingEnvProxy(env)
     eval_env = (
-        RecordingEnvProxy(env, video_recorder, reset_sync_steps=reset_sync_steps)
+        RecordingEnvProxy(counting_env, video_recorder, reset_sync_steps=reset_sync_steps)
         if video_recorder or reset_sync_steps > 0
-        else env
+        else counting_env
     )
     if video_recorder:
         print(f"Recording eval videos to: {video_recorder.save_dir}")
@@ -639,7 +662,7 @@ def main():
                     policy_eval_time_s = time.perf_counter() - policy_eval_start
                     episode_policy_eval_times.append(policy_eval_time_s)
 
-                    env_steps = int(info["elapsed_steps"].item())
+                    env_steps = int(counting_env.episode_step_count)
                     progress_bar.update(max(0, min(env_steps, max_env_steps) - progress_bar.n))
                     progress_bar.set_postfix(
                         infer=inference_count,
@@ -686,7 +709,7 @@ def main():
                         "git_commit": git_commit,
                         "task": task_name,
                         "variant": config.get("setting"),
-                        "renderer": config.get("renderer"),
+                        "renderer": gym_config_dict.get("renderer", config.get("renderer")),
                         "policy": policy_name,
                     }
                     if episode_error:
