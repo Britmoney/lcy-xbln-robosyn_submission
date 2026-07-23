@@ -97,6 +97,9 @@ BWRAP_ARGS=(
     --die-with-parent
     --dev-bind / /
     --dev /dev
+    # bwrap --dev omits /dev/shm. DexSim's shared-engine renderer requires
+    # POSIX shared memory after Vulkan initialization; use a private tmpfs.
+    --tmpfs /dev/shm
 )
 
 # /dev contains bwrap's standard pseudo-devices only at this point. Bind the
