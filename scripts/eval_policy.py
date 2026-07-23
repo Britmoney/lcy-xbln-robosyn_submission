@@ -18,6 +18,7 @@ import importlib
 import json
 import subprocess
 import time
+import traceback
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -298,6 +299,82 @@ class RecordingEnvProxy:
         return bool(value)
 
 
+def _safe_run_component(value):
+    """Make a filesystem-safe component without obscuring its source value."""
+    return "".join(char if char.isalnum() or char in "._-" else "-" for char in str(value))
+
+
+def create_results_path(config):
+    """Return the durable JSONL path for this evaluator invocation."""
+    results_root = Path(os.environ.get("ROBOSYN_EVAL_ROOT", "eval_result")) / "results"
+    run_name = config.get("run_name") or config.get("eval_run_name")
+    if not run_name:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        run_name = "_".join(
+            _safe_run_component(config.get(key, "unknown"))
+            for key in ("task_name", "setting", "train_config_name", "model_name")
+        ) + f"_{timestamp}"
+    results_root.mkdir(parents=True, exist_ok=True)
+    return results_root / f"{_safe_run_component(run_name)}.jsonl"
+
+
+def current_git_commit():
+    """Record the exact source revision without making evaluation depend on Git."""
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except Exception as exc:
+        print(f"WARNING: unable to resolve evaluator git commit: {exc}", file=sys.stderr, flush=True)
+        return None
+
+
+def append_episode_result(results_path, result):
+    """Append and fsync one completed episode before any simulator finalization."""
+    encoded = json.dumps(result, sort_keys=True, allow_nan=False)
+    with results_path.open("a", encoding="utf-8") as stream:
+        stream.write(encoded + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def load_episode_results(results_path):
+    """Read valid JSONL records, preserving a diagnostic for a corrupt tail."""
+    records = []
+    with results_path.open(encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, start=1):
+            if not line.strip():
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                print(
+                    f"WARNING: ignoring malformed result record {results_path}:{line_number}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    return records
+
+
+def print_global_summary(results_path):
+    """Compute summary from fsynced records, never in-memory evaluator state."""
+    try:
+        records = load_episode_results(results_path)
+        successes = sum(bool(record.get("success")) for record in records)
+        total = len(records)
+        rate = (100.0 * successes / total) if total else 0.0
+        print(f"\n{'='*50}", flush=True)
+        print(
+            f"  Evaluation Results Summary: {successes}/{total} ({rate:.1f}%) "
+            f"from {results_path}",
+            flush=True,
+        )
+        print(f"{'='*50}", flush=True)
+    except Exception:
+        print("ERROR: evaluator finalization failed after durable episode records:", file=sys.stderr, flush=True)
+        traceback.print_exc(file=sys.stderr)
+
+
 def create_video_recorder(config):
     if not config.get("eval_video_log", False):
         return None
@@ -514,30 +591,36 @@ def main():
     model = policy_pkg.get_model(config)
     print("Model created successfully.")
 
-    # Evaluation loop
+    # Evaluation loop. Every completed episode is recorded before env.close(),
+    # because some native simulator shutdown paths can terminate Python cleanly.
     rng = np.random.RandomState(seed)
-    success_count = 0
-    print(f"\n{'='*25} Starting Evaluation {'='*25}\n")
-    print(f"  Policy: {policy_name}  |  Task: {task_name}")
-    print(f"  Episodes: {max_episodes}  |  Seed: {seed}")
+    results_path = create_results_path(config)
+    git_commit = current_git_commit()
+    print(f"Durable per-episode results: {results_path}", flush=True)
+    print(f"\n{'='*25} Starting Evaluation {'='*25}\n", flush=True)
+    print(f"  Policy: {policy_name}  |  Task: {task_name}", flush=True)
+    print(f"  Episodes: {max_episodes}  |  Seed: {seed}", flush=True)
     print(
         f"  Max env steps: {max_env_steps} "
         f"(deploy_config.max_steps={deploy_max_steps}, "
-        f"gym_config.max_episode_steps={gym_max_steps})"
+        f"gym_config.max_episode_steps={gym_max_steps})",
+        flush=True,
     )
-    print(f"{'='*70}\n")
+    print(f"{'='*70}\n", flush=True)
 
     try:
         for episode in range(max_episodes):
             ep_seed = int(rng.randint(0, 2**31 - 1))
-            if video_recorder:
-                video_recorder.start_episode(episode, ep_seed)
-
+            episode_started = time.perf_counter()
             episode_success = False
             episode_policy_eval_times = []
             env_steps = 0
             inference_count = 0
             progress_bar = None
+            episode_error = None
+            if video_recorder:
+                video_recorder.start_episode(episode, ep_seed)
+
             try:
                 obs, info = eval_env.reset(seed=ep_seed)
                 policy_pkg.reset_model(model)
@@ -557,7 +640,6 @@ def main():
                     episode_policy_eval_times.append(policy_eval_time_s)
 
                     env_steps = int(info["elapsed_steps"].item())
-
                     progress_bar.update(max(0, min(env_steps, max_env_steps) - progress_bar.n))
                     progress_bar.set_postfix(
                         infer=inference_count,
@@ -571,36 +653,83 @@ def main():
                     if truncated:
                         progress_bar.write("Task timeout!")
                         break
+            except BaseException as exc:
+                episode_error = f"{type(exc).__name__}: {exc}"
+                print(
+                    f"ERROR: episode {episode + 1} raised {episode_error}; recording partial result.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                traceback.print_exc(file=sys.stderr)
+                raise
             finally:
                 if progress_bar:
                     progress_bar.close()
-                if video_recorder:
-                    video_recorder.close_episode(success=episode_success)
+                try:
+                    if video_recorder:
+                        video_recorder.close_episode(success=episode_success)
+                finally:
+                    total_policy_eval_time = float(sum(episode_policy_eval_times))
+                    avg_policy_eval_time = (
+                        total_policy_eval_time / inference_count if inference_count else None
+                    )
+                    result = {
+                        "episode_idx": episode,
+                        "seed": ep_seed,
+                        "success": episode_success,
+                        "steps": env_steps,
+                        "inference_calls": inference_count,
+                        "avg_inference_time_s": avg_policy_eval_time,
+                        "total_inference_time_s": total_policy_eval_time,
+                        "wall_time_s": time.perf_counter() - episode_started,
+                        "checkpoint_path": config.get("checkpoint_path"),
+                        "git_commit": git_commit,
+                        "task": task_name,
+                        "variant": config.get("setting"),
+                        "renderer": config.get("renderer"),
+                        "policy": policy_name,
+                    }
+                    if episode_error:
+                        result["error"] = episode_error
+                    append_episode_result(results_path, result)
 
-            avg_policy_eval_time = float(np.mean(episode_policy_eval_times))
-
-            if episode_success:
-                success_count += 1
-                status = "\033[92mSUCCESS\033[0m"
-            else:
-                status = "\033[91mFAIL\033[0m"
-
+            status = "\033[92mSUCCESS\033[0m" if episode_success else "\033[91mFAIL\033[0m"
+            avg_policy_eval_time = (
+                sum(episode_policy_eval_times) / inference_count if inference_count else float("nan")
+            )
             print(
                 f"  Episode {episode+1} policy eval timing: "
                 f"avg={avg_policy_eval_time:.6f}s over "
-                f"{len(episode_policy_eval_times)} inference calls, "
-                f"env_steps={env_steps}/{max_env_steps}"
+                f"{inference_count} inference calls, env_steps={env_steps}/{max_env_steps}",
+                flush=True,
             )
-            print(f"  [{episode+1:3d}/{max_episodes}] {status}  "
-                  f"(success rate: {success_count}/{episode+1} = {100*success_count/(episode+1):.1f}%)")
+            completed_results = load_episode_results(results_path)
+            successes = sum(bool(record.get("success")) for record in completed_results)
+            print(
+                f"  [{episode+1:3d}/{max_episodes}] {status}  "
+                f"(success rate: {successes}/{len(completed_results)} = "
+                f"{100*successes/len(completed_results):.1f}%)",
+                flush=True,
+            )
+
+        # Finalize from disk before env.close(): native cleanup has previously
+        # exited cleanly before an out-of-finally summary could be printed.
+        print_global_summary(results_path)
+    except BaseException:
+        print("ERROR: evaluator aborted; durable records remain at " f"{results_path}", file=sys.stderr, flush=True)
+        raise
     finally:
         if video_recorder:
-            video_recorder.close_episode(success=False)
-        env.close()
-
-    print(f"\n{'='*50}")
-    print(f"  Evaluation Results Summary: {success_count}/{max_episodes} ({100*success_count/max_episodes:.1f}%)")
-    print(f"{'='*50}")
+            try:
+                video_recorder.close_episode(success=False)
+            except Exception:
+                print("ERROR: video-recorder finalization failed:", file=sys.stderr, flush=True)
+                traceback.print_exc(file=sys.stderr)
+        try:
+            env.close()
+        except Exception:
+            print("ERROR: environment close failed after result finalization:", file=sys.stderr, flush=True)
+            traceback.print_exc(file=sys.stderr)
 
 
 if __name__ == "__main__":
