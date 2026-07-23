@@ -77,12 +77,19 @@ if [[ -d "$EMBODICHAIN_ROOT" ]]; then
 fi
 cd "$REPO_ROOT" # move to RoboSynChallenge root
 
-# Launch JAX in a separate, CUDA-masked process. The evaluator stays unmasked
-# for DexSim, while the server sees one logical GPU and returns action chunks
-# over localhost websocket IPC.
+# Launch JAX in a separate, CUDA-masked process. In eval_sandbox the selected
+# physical accelerator is the namespace's sole logical CUDA device (ordinal 0),
+# so a host physical ID would hide every device and force JAX onto CPU.
+if [[ -n "${ROBOSYN_SANDBOX_PHYSICAL_GPU_ID:-}" ]]; then
+    POLICY_SERVER_CUDA_VISIBLE_DEVICES=0
+else
+    POLICY_SERVER_CUDA_VISIBLE_DEVICES="$GPU_ID"
+fi
 POLICY_SERVER_PORT=$((18000 + GPU_ID))
 POLICY_SERVER_LOG="${ROBOSYN_LOG_ROOT:-/tmp}/pi05_policy_server_${POLICY_SERVER_PORT}_$(date +%Y%m%d_%H%M%S).log"
-env -u ROBOSYN_POLICY_GPU CUDA_VISIBLE_DEVICES="$GPU_ID" \
+printf 'PI0.5 policy server CUDA_VISIBLE_DEVICES=%s (sandbox physical GPU=%s)\n' \
+    "$POLICY_SERVER_CUDA_VISIBLE_DEVICES" "${ROBOSYN_SANDBOX_PHYSICAL_GPU_ID:-none}"
+env -u ROBOSYN_POLICY_GPU CUDA_VISIBLE_DEVICES="$POLICY_SERVER_CUDA_VISIBLE_DEVICES" \
     "$PYTHON_BIN" "$SCRIPT_DIR/scripts/serve_policy.py" \
     --port "$POLICY_SERVER_PORT" \
     policy:checkpoint --policy.config "$TRAIN_CONFIG" --policy.dir "$CHECKPOINT_PATH" \
