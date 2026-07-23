@@ -26,5 +26,13 @@ def pin_warp_from_env() -> None:
 
     import warp as wp
 
+    # Runtime.__init__ prints a device greeting by reading total_memory for
+    # each CUDA Device. That Python property calls Warp's ctypes
+    # wp_cuda_device_get_memory_info binding, which temporarily retains the
+    # queried CUDA primary context. With DexSim's physical IDs unmasked, the
+    # default cuda:0 query opens the prohibited GPU0 context. The greeting is
+    # diagnostics only, so suppress it before initialization rather than
+    # changing Warp's Device memory-reporting semantics globally.
+    wp.config.quiet = True
     wp.init()
     wp.set_device(f"cuda:{gpu_id}")
