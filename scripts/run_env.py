@@ -17,6 +17,13 @@
 """Script to run the environment."""
 
 import argparse
+
+try:
+    from ._warp_pin import pin_warp_from_env
+except ImportError:  # Direct execution: python scripts/<entrypoint>.py
+    from _warp_pin import pin_warp_from_env
+
+pin_warp_from_env()
 import torch
 import numpy as np
 import tqdm

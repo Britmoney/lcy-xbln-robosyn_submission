@@ -41,6 +41,9 @@ export CUDA_DEVICE_ORDER=PCI_BUS_ID
 # PI0.5 uses this physical ID to restore JAX parameters onto one GPU instead
 # of the restore_params default replicated mesh over every visible device.
 export ROBOSYN_POLICY_GPU="$GPU_ID"
+# Pin Warp before evaluator imports DexSim; its import-time kernels otherwise
+# use Warp's cuda:0 default while DexSim expects a physical GPU ordinal.
+export ROBOSYN_SIM_GPU_ID="$GPU_ID"
 : "${ROBOSYN_DEXSIM_HOME:?source /home/lcy/robosyn/storage.env before running eval.sh}"
 export HOME="$ROBOSYN_DEXSIM_HOME"
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json
