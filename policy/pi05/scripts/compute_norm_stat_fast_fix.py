@@ -334,76 +334,84 @@ def main(
             f"Got: {data_config.action_sequence_keys}"
         )
 
-    dataset_dir = _resolve_dataset_dir(base_dir, data_config.repo_id)
-    info_path = dataset_dir / "meta" / "info.json"
-    episodes_path = dataset_dir / "meta" / "episodes.jsonl"
-    if not info_path.exists() or not episodes_path.exists():
-        raise FileNotFoundError(f"Expected LeRobot metadata under {dataset_dir / 'meta'}")
+    repo_ids = tuple(data_config.multi_repo_ids) or (data_config.repo_id,)
+    if any(repo_id is None for repo_id in repo_ids):
+        raise ValueError("Every dataset requires a repository id.")
+    if base_dir is not None and len(repo_ids) != 1:
+        raise ValueError("--base-dir is only supported for a single-dataset config.")
 
-    info = _read_json(info_path)
-    episodes = sorted(_read_jsonl(episodes_path), key=lambda ep: int(ep["episode_index"]))
-    state_col, action_col = _detect_columns(info, state_col, action_col)
-    episode_files = [_episode_file_path(dataset_dir, info, int(ep["episode_index"])) for ep in episodes]
-    _warn_about_extra_parquet(dataset_dir, episode_files)
-
-    total_frames = sum(int(ep["length"]) for ep in episodes)
-    meta_total_frames = int(info.get("total_frames", total_frames))
-    if total_frames != meta_total_frames:
-        raise ValueError(f"episodes.jsonl lengths sum to {total_frames}, but info.json says {meta_total_frames}")
+    source_mappings = tuple(data_config.multi_source_mappings) or ({},)
+    if len(repo_ids) != len(source_mappings):
+        raise ValueError("Each multi-dataset repository requires one source-key mapping.")
 
     batch_size = int(config.batch_size)
-    if max_frames is not None and max_frames < total_frames:
-        num_batches = max_frames // batch_size
-        shuffle_subset = True
+    if max_frames is not None:
+        # The training loader gives every source equal probability. Allocate the
+        # requested post-drop-last frame budget equally across sources to retain
+        # that same mixture in the merged normalization statistics.
+        per_source_samples = (max_frames // (batch_size * len(repo_ids))) * batch_size
+        if per_source_samples < batch_size:
+            raise ValueError("--max-frames is too small to provide one batch per source dataset.")
     else:
-        num_batches = total_frames // batch_size
-        shuffle_subset = False
-    max_samples = num_batches * batch_size
-
-    if max_samples < 2:
-        raise ValueError(f"Not enough samples to compute stats after drop_last: {max_samples}")
+        per_source_samples = None
 
     delta_action_mask = _get_delta_action_mask(data_config)
     stats = {"state": normalize.RunningStats(), "actions": normalize.RunningStats()}
+    total_files_processed = 0
+    total_samples_processed = 0
 
-    print(f"Reading dataset: {dataset_dir}")
     print(f"Config: {config_name}")
-    print(f"State column: {state_col}")
-    print(f"Action column: {action_col}")
-    print(f"FPS: {info.get('fps')}")
-    print(f"Episodes: {len(episodes)}")
-    print(f"Total frames from metadata: {total_frames}")
+    print(f"Datasets: {repo_ids}")
     print(f"Batch size: {batch_size}")
     print(f"Action horizon: {config.model.action_horizon}")
-    print(f"Samples used after drop_last: {max_samples}")
     print(f"DeltaActions enabled: {delta_action_mask is not None}")
+    print(f"Per-source samples after drop-last: {per_source_samples or 'all available'}")
 
-    if shuffle_subset:
-        files_processed, samples_processed = _process_shuffled_subset(
+    for repo_id, source_mapping in zip(repo_ids, source_mappings, strict=True):
+        dataset_dir = _resolve_dataset_dir(base_dir, repo_id)
+        info_path = dataset_dir / "meta" / "info.json"
+        episodes_path = dataset_dir / "meta" / "episodes.jsonl"
+        if not info_path.exists() or not episodes_path.exists():
+            raise FileNotFoundError(f"Expected LeRobot metadata under {dataset_dir / 'meta'}")
+
+        info = _read_json(info_path)
+        episodes = sorted(_read_jsonl(episodes_path), key=lambda ep: int(ep["episode_index"]))
+        repo_state_col = state_col or source_mapping.get("observation.qpos")
+        repo_action_col = action_col or source_mapping.get("action")
+        repo_state_col, repo_action_col = _detect_columns(info, repo_state_col, repo_action_col)
+        episode_files = [_episode_file_path(dataset_dir, info, int(ep["episode_index"])) for ep in episodes]
+        _warn_about_extra_parquet(dataset_dir, episode_files)
+
+        total_frames = sum(int(ep["length"]) for ep in episodes)
+        meta_total_frames = int(info.get("total_frames", total_frames))
+        if total_frames != meta_total_frames:
+            raise ValueError(f"episodes.jsonl lengths sum to {total_frames}, but info.json says {meta_total_frames}")
+        max_samples = per_source_samples or (total_frames // batch_size) * batch_size
+        if max_samples < batch_size:
+            raise ValueError(f"Not enough frames in {repo_id} to compute normalization statistics.")
+        shuffle_subset = max_samples < total_frames
+
+        print(f"\nReading dataset: {dataset_dir}")
+        print(f"State/action columns: {repo_state_col} / {repo_action_col}")
+        print(f"Episodes/frames: {len(episodes)} / {total_frames}")
+        print(f"Samples used after drop-last: {max_samples}")
+
+        process = _process_shuffled_subset if shuffle_subset else _process_sequential
+        files_processed, samples_processed = process(
             stats=stats,
             episodes=episodes,
             episode_files=episode_files,
-            state_col=state_col,
-            action_col=action_col,
+            state_col=repo_state_col,
+            action_col=repo_action_col,
             action_horizon=config.model.action_horizon,
             delta_action_mask=delta_action_mask,
             batch_size=batch_size,
             max_samples=max_samples,
         )
-    else:
-        files_processed, samples_processed = _process_sequential(
-            stats=stats,
-            episodes=episodes,
-            episode_files=episode_files,
-            state_col=state_col,
-            action_col=action_col,
-            action_horizon=config.model.action_horizon,
-            delta_action_mask=delta_action_mask,
-            batch_size=batch_size,
-            max_samples=max_samples,
-        )
+        total_files_processed += files_processed
+        total_samples_processed += samples_processed
 
-    print(f"\nProcessed {files_processed} files with {samples_processed} samples")
+    print(f"\nProcessed {total_files_processed} files with {total_samples_processed} samples")
 
     norm_stats = {key: value.get_statistics() for key, value in stats.items()}
     for key, stat_result in norm_stats.items():
@@ -414,7 +422,9 @@ def main(
         print(f"  Q01: {stat_result.q01}")
         print(f"  Q99: {stat_result.q99}")
 
-    output_path = config.assets_dirs / data_config.repo_id
+    if data_config.asset_id is None:
+        raise ValueError("Data config must have an asset_id")
+    output_path = config.assets_dirs / data_config.asset_id
     print(f"\nWriting stats to: {output_path}")
     normalize.save(output_path, norm_stats)
     print(f"Normalization stats saved to {output_path}")
