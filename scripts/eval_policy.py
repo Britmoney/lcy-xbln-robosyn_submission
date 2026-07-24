@@ -616,13 +616,24 @@ def main():
 
     # Evaluation loop. Every completed episode is recorded before env.close(),
     # because some native simulator shutdown paths can terminate Python cleanly.
+    episode_start_index = int(config.get("episode_start_index", 0))
+    if episode_start_index < 0:
+        raise ValueError("episode_start_index must be non-negative")
     rng = np.random.RandomState(seed)
+    # Advance the deterministic seed stream so a stalled evaluation can resume
+    # on its remaining episode indices without duplicating earlier episodes.
+    for _ in range(episode_start_index):
+        rng.randint(0, 2**31 - 1)
     results_path = create_results_path(config)
     git_commit = current_git_commit()
     print(f"Durable per-episode results: {results_path}", flush=True)
     print(f"\n{'='*25} Starting Evaluation {'='*25}\n", flush=True)
     print(f"  Policy: {policy_name}  |  Task: {task_name}", flush=True)
-    print(f"  Episodes: {max_episodes}  |  Seed: {seed}", flush=True)
+    print(
+        f"  Episodes: {max_episodes}  |  Seed: {seed}  |  "
+        f"Start index: {episode_start_index}",
+        flush=True,
+    )
     print(
         f"  Max env steps: {max_env_steps} "
         f"(deploy_config.max_steps={deploy_max_steps}, "
@@ -632,7 +643,7 @@ def main():
     print(f"{'='*70}\n", flush=True)
 
     try:
-        for episode in range(max_episodes):
+        for episode in range(episode_start_index, episode_start_index + max_episodes):
             ep_seed = int(rng.randint(0, 2**31 - 1))
             episode_started = time.perf_counter()
             episode_success = False
