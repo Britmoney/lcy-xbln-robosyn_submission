@@ -107,6 +107,11 @@ class DataConfig:
     action_space: droid_rlds_dataset.DroidActionSpace | None = None
     # List of datasets to sample from: name, version, weight, and optionally filter_dict_path
     datasets: Sequence[droid_rlds_dataset.RLDSDataset] = ()
+    # LeRobot repositories sampled uniformly by the local multi-dataset loader. The
+    # per-repository source maps canonicalize different raw feature schemas before
+    # the shared repack transform is applied.
+    multi_repo_ids: Sequence[str] = ()
+    multi_source_mappings: Sequence[Mapping[str, str]] = ()
 
 
 class GroupFactory(Protocol):
@@ -447,6 +452,23 @@ class LeRobotEmbodiChainDataConfig(DataConfigFactory):
             action_sequence_keys=self.action_sequence_keys,
         )
 
+
+@dataclasses.dataclass(frozen=True)
+class UniformMultiLeRobotEmbodiChainDataConfig(LeRobotEmbodiChainDataConfig):
+    """EmbodiChain datasets sampled equally despite unequal dataset lengths."""
+
+    multi_repo_ids: Sequence[str] = ()
+    multi_source_mappings: Sequence[Mapping[str, str]] = ()
+
+    @override
+    def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        if len(self.multi_repo_ids) != len(self.multi_source_mappings):
+            raise ValueError("Each multi-dataset repository requires one source-key mapping.")
+        return dataclasses.replace(
+            super().create(assets_dirs, model_config),
+            multi_repo_ids=self.multi_repo_ids,
+            multi_source_mappings=self.multi_source_mappings,
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -968,6 +990,77 @@ _CONFIGS = [
             repack_mapping=_NESTED_EMBODICHAIN_REPACK_MAPPING,
             base_config=DataConfig(prompt_from_task=True),
             # Raw actions are absolute joint targets: delta-convert arm joints only.
+            extra_delta_transform=True,
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=8,
+        num_train_steps=400,
+        log_interval=25,
+        save_interval=100,
+        max_to_keep=4,
+        wandb_enabled=False,
+        fsdp_devices=1,
+    ),
+    TrainConfig(
+        # Four-task LoRA uses a uniform task schedule. The loader canonicalizes
+        # each source schema into click-bell's flat keys before these shared
+        # transforms, avoiding per-task normalization or model branches.
+        name="pi05_4task_sim_lora",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=50,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=UniformMultiLeRobotEmbodiChainDataConfig(
+            repo_id="RoboSynChallenge/cobotmagic_Sim_click_bell",
+            multi_repo_ids=(
+                "RoboSynChallenge/cobotmagic_Sim_click_bell",
+                "RoboSynChallenge/cobotmagic_Sim_table_rearrangement",
+                "RoboSynChallenge/cobotmagic_Sim_drawer_open_place",
+                "RoboSynChallenge/cobotmagic_Sim_handle_basket",
+            ),
+            multi_source_mappings=(
+                {
+                    "cam_high.color": "cam_high.color",
+                    "cam_left_wrist.color": "cam_left_wrist.color",
+                    "cam_right_wrist.color": "cam_right_wrist.color",
+                    "observation.qpos": "observation.qpos",
+                    "action": "action",
+                },
+                {
+                    "cam_high.color": "observation.images.cam_high",
+                    "cam_left_wrist.color": "observation.images.cam_left_wrist",
+                    "cam_right_wrist.color": "observation.images.cam_right_wrist",
+                    "observation.qpos": "observation.state",
+                    "action": "action",
+                },
+                {
+                    "cam_high.color": "observation.images.cam_high",
+                    "cam_left_wrist.color": "observation.images.cam_left_wrist",
+                    "cam_right_wrist.color": "observation.images.cam_right_wrist",
+                    "observation.qpos": "observation.state",
+                    "action": "action",
+                },
+                {
+                    "cam_high.color": "observation.images.cam_high",
+                    "cam_left_wrist.color": "observation.images.cam_left_wrist",
+                    "cam_right_wrist.color": "observation.images.cam_right_wrist",
+                    "observation.qpos": "observation.state",
+                    "action": "action",
+                },
+            ),
+            assets=AssetsConfig(asset_id="4task_sim"),
+            # The loader attaches each source dataset's task prompt before the
+            # common transforms; a single metadata object would be incorrect.
+            base_config=DataConfig(prompt_from_task=False),
             extra_delta_transform=True,
         ),
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),

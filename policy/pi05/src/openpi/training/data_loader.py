@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 import logging
 import multiprocessing
 import os
@@ -96,6 +96,47 @@ class IterableTransformedDataset(IterableDataset[T_co]):
         return len(self._dataset)
 
 
+class UniformMultiLeRobotDataset(Dataset):
+    """Cycles each LeRobot source to give every task equal sampling probability."""
+
+    def __init__(
+        self,
+        repo_ids: Sequence[str],
+        source_mappings: Sequence[Mapping[str, str]],
+        action_horizon: int,
+    ):
+        if not repo_ids or len(repo_ids) != len(source_mappings):
+            raise ValueError("Uniform multi-dataset loading requires matching non-empty repositories and source maps.")
+        self._datasets = []
+        for repo_id in repo_ids:
+            dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id)
+            self._datasets.append(
+                lerobot_dataset.LeRobotDataset(
+                    repo_id,
+                    delta_timestamps={"action": [t / dataset_meta.fps for t in range(action_horizon)]},
+                )
+            )
+        self._source_mappings = source_mappings
+        self._task_prompts = [dataset.meta.tasks for dataset in self._datasets]
+        self._max_frames = max(len(dataset) for dataset in self._datasets)
+
+    def __len__(self) -> int:
+        return len(self._datasets) * self._max_frames
+
+    def __getitem__(self, index: SupportsIndex) -> dict:
+        index = index.__index__()
+        if index < 0 or index >= len(self):
+            raise IndexError(f"Index {index} out of bounds.")
+        dataset_index = index % len(self._datasets)
+        dataset = self._datasets[dataset_index]
+        sample = dataset[(index // len(self._datasets)) % len(dataset)]
+        prompt = self._task_prompts[dataset_index][int(sample["task_index"])]
+        return {
+            target_key: sample[source_key]
+            for target_key, source_key in self._source_mappings[dataset_index].items()
+        } | {"prompt": prompt}
+
+
 class FakeDataset(Dataset):
     def __init__(self, model_config: _model.BaseModelConfig, num_samples: int):
         self._num_samples = num_samples
@@ -136,6 +177,15 @@ def create_torch_dataset(
         raise ValueError("Repo ID is not set. Cannot create dataset.")
     if repo_id == "fake":
         return FakeDataset(model_config, num_samples=1024)
+
+    if data_config.multi_repo_ids:
+        if data_config.prompt_from_task:
+            raise ValueError("Uniform multi-dataset loading attaches task prompts per source; set prompt_from_task=False.")
+        return UniformMultiLeRobotDataset(
+            data_config.multi_repo_ids,
+            data_config.multi_source_mappings,
+            action_horizon,
+        )
 
     dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id)
     dataset = lerobot_dataset.LeRobotDataset(
