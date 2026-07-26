@@ -95,6 +95,11 @@ fi
 
 BWRAP_ARGS=(
     --die-with-parent
+    # Each policy evaluator starts its websocket server at port 18000 because
+    # this namespace exposes its selected accelerator as logical GPU 0.
+    # Isolate networking so parallel sandboxes have independent loopbacks and
+    # cannot bind or connect to one another's policy server.
+    --unshare-net
     --dev-bind / /
     --dev /dev
     # bwrap --dev omits /dev/shm. DexSim's shared-engine renderer requires
