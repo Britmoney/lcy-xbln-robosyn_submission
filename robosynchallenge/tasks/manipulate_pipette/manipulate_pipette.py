@@ -160,7 +160,7 @@ class ManipulatePipetteEnv(EmbodiedEnv):
         pipette = self.sim.get_articulation("pipette")
 
         beaker1_fall = self._is_fall_z(beaker1.get_local_pose(to_matrix=True))
-        pipette_fall = self._is_fall_z(pipette.get_local_pose(to_matrix=True))
+        pipette_fall = self._is_fall_x(pipette.get_local_pose(to_matrix=True))
         failed = beaker1_fall | pipette_fall
 
         slide_qpos = pipette.get_qpos()[:, 0]
@@ -181,7 +181,7 @@ class ManipulatePipetteEnv(EmbodiedEnv):
 
         pipette_pressed_twice = self._pipette_min_reach_count >= 1
         success = (~failed) & pipette_pressed_twice
-        return success, beaker1_fall
+        return success, failed
 
     def _is_fall_z(self, pose: torch.Tensor) -> torch.Tensor:
         pose_rz = pose[:, :3, 2]
