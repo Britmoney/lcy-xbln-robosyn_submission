@@ -6,8 +6,10 @@
 #
 # The command runs in a fresh user/mount namespace.  CUDA and NVML enumerate
 # the selected physical GPU as logical GPU 0, so DexSim invocations inside the
-# sandbox must use --gpu_id 0 and ROBOSYN_SIM_GPU_ID=0.  The launcher refuses
-# the protected GPUs 0, 1, and 7.
+# sandbox must use --gpu_id 0 and ROBOSYN_SIM_GPU_ID=0. The launcher refuses
+# GPU 7 and normally refuses GPUs 0 and 1. A caller may explicitly permit 0 or
+# 1 for a single allocation with ROBOSYN_EVAL_SANDBOX_ALLOW_PROTECTED=1 after
+# independently verifying that the selected card has no compute applications.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,9 +50,15 @@ if [[ ! "$GPU_ID" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 case "$GPU_ID" in
-    0|1|7)
-        echo "error: GPU $GPU_ID is protected and may not be selected" >&2
+    7)
+        echo "error: GPU 7 is protected and may not be selected" >&2
         exit 2
+        ;;
+    0|1)
+        if [[ "${ROBOSYN_EVAL_SANDBOX_ALLOW_PROTECTED:-}" != "1" ]]; then
+            echo "error: GPU $GPU_ID requires ROBOSYN_EVAL_SANDBOX_ALLOW_PROTECTED=1" >&2
+            exit 2
+        fi
         ;;
 esac
 
