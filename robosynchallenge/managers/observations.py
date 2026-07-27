@@ -34,3 +34,14 @@ from embodichain.utils.math import quat_from_matrix, euler_xyz_from_quat
 if TYPE_CHECKING:
     from embodichain.lab.gym.envs import EmbodiedEnv
 
+
+def get_articulation_qpos(
+    env: EmbodiedEnv,
+    obs: EnvObs,
+    entity_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+    """Return an articulation's joint positions for rollout recording."""
+    if entity_cfg.uid not in env.sim.get_articulation_uid_list():
+        return torch.zeros((env.num_envs, 1), dtype=torch.float32, device=env.device)
+    return env.sim.get_articulation(entity_cfg.uid).get_qpos()
+

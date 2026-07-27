@@ -139,8 +139,8 @@ class ManipulatePipetteEnv(EmbodiedEnv):
         return success
 
     def compute_task_state(self, **kwargs):
-        success, fail= self._evaluate_task_state()
-        return super().compute_task_state(**kwargs)
+        success, fail = self._evaluate_task_state()
+        return success, fail, {}
 
     def _initialize_episode(self, env_ids=None, **kwargs) -> None:
         super()._initialize_episode(env_ids=env_ids, **kwargs)
@@ -160,7 +160,7 @@ class ManipulatePipetteEnv(EmbodiedEnv):
         pipette = self.sim.get_articulation("pipette")
 
         beaker1_fall = self._is_fall_z(beaker1.get_local_pose(to_matrix=True))
-        pipette_fall = self._is_fall_x(pipette.get_local_pose(to_matrix=True))
+        pipette_fall = self._is_fall_z(pipette.get_local_pose(to_matrix=True))
         failed = beaker1_fall | pipette_fall
 
         slide_qpos = pipette.get_qpos()[:, 0]
