@@ -160,7 +160,7 @@ class ManipulatePipetteEnv(EmbodiedEnv):
         pipette = self.sim.get_articulation("pipette")
 
         beaker1_fall = self._is_fall_z(beaker1.get_local_pose(to_matrix=True))
-        pipette_fall = self._is_fall_x(pipette.get_local_pose(to_matrix=True))
+        pipette_fall = self._is_fall_z(pipette.get_local_pose(to_matrix=True))
         failed = beaker1_fall | pipette_fall
 
         slide_qpos = pipette.get_qpos()[:, 0]
